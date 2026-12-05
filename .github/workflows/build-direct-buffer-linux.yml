@@ -15,7 +15,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build the project's Linux build container
-        run: docker build --build-arg TARGETARCH=amd64 -f Dockerfile.glibc -t skia-canvas-builder:glibc containers
+        run: docker build --build-arg TARGETARCH=amd64 -f containers/Dockerfile.glibc -t skia-canvas-builder:glibc containers
 
       - name: Compile and test the native addon inside the Linux container
         shell: bash
