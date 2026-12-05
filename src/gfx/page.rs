@@ -611,13 +611,13 @@ impl Page{
       let color_space = self.color_space.clone();
       let dst_info = self.raw_info(options);
 
-      // For premultiplied RGBA output, wrap the caller's Node Buffer as Skia's
-      // raster surface. The canvas then draws into that exact memory: no
-      // intermediate Skia pixel allocation and no final read_pixels() copy.
+      // Use the same native N32 premultiplied raster format as the regular exporter,
+      // but wrap the caller's Buffer directly. This preserves Skia's exact blending path.
       if options.premultiplied && dst_info.color_type() == ColorType::RGBA8888{
+        let surface_info = ImageInfo::new_n32_premul(self.scaled_dimensions(options.density), Some(color_space.clone()));
         let props = options.surface_props();
         if let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
-          &dst_info, dst_buffer, dst_info.min_row_bytes(), Some(&props)
+          &surface_info, dst_buffer, surface_info.min_row_bytes(), Some(&props)
         ){
           let cached = may_snapshot(self.depth());
           let (first, keep, backdrop) = match cached{
@@ -641,12 +641,9 @@ impl Page{
             self.playback_from(canvas, first, None, Replay::Raster(cache));
           }
 
-          // A cached SkImage must own its pixels; it cannot borrow the Node Buffer
-          // after this call returns. Take the regular immutable Skia snapshot only
-          // when the deep-page cache asks for one. The direct frame path avoids an
-          // additional Rust Vec allocation and explicit pixel-copy operation.
+          // Snapshot before changing channel order so cached images retain native N32 pixels.
           let cached_image = if keep{
-            surface.image_snapshot_with_bounds(dst_info.bounds())
+            surface.image_snapshot_with_bounds(surface_info.bounds())
           }else{
             None
           };
@@ -660,9 +657,21 @@ impl Page{
           drop(surface);
 
           if let Some(image) = cached_image{
-            let bytes = dst_info.compute_min_byte_size() as u64;
+            let bytes = surface_info.compute_min_byte_size() as u64;
             cache.export(self, options, &color_space,
               |snap, config| snap.store(Some(image), self, config, bytes));
+          }
+
+          // The public raw format is RGBA. On platforms where N32 is BGRA,
+          // convert the channel order in place without allocating another buffer.
+          match (surface_info.color_type(), dst_info.color_type()){
+            (ColorType::BGRA8888, ColorType::RGBA8888) => {
+              for pixel in dst_buffer.chunks_exact_mut(4){ pixel.swap(0, 2); }
+            }
+            (ColorType::RGBA8888, ColorType::RGBA8888) => {}
+            (actual, expected) => {
+              return Err(format!("Unsupported direct raw channel conversion: {:?} to {:?}", actual, expected))
+            }
           }
 
           return Ok(())
