@@ -6,13 +6,17 @@ name: Build direct-buffer Linux addon
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build-linux-x64:
     name: Build and test Linux x64 (glibc)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Check out the fork
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build the project's Linux build container
         run: docker build --build-arg TARGETARCH=amd64 -f containers/Dockerfile.glibc -t skia-canvas-builder:glibc containers
@@ -25,19 +29,23 @@ jobs:
             -w /workspace \
             skia-canvas-builder:glibc \
             bash -s <<'IN_CONTAINER'
-          set -euo pipefail
+          set -euxo pipefail
+          trap 'status=$?; echo "--- container diagnostic ---"; pwd; ls -lah; echo "--- lib contents ---"; ls -lah lib || true; echo "--- native binaries found ---"; find . -maxdepth 5 -type f \( -name "skia.node" -o -name "libskia_canvas*.so" \) -print || true; exit "$status"' EXIT
 
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           export PATH="$HOME/.cargo/bin:$PATH"
           export CARGO_TERM_COLOR=always
 
           SKIA_VERSION="$(make -s skia-version)"
+          echo "Using rust-skia tag: $SKIA_VERSION"
           git clone --depth 1 --branch "$SKIA_VERSION" --recurse-submodules -j8 \
             https://github.com/rust-skia/rust-skia.git ../rust-skia
           patch -d ../rust-skia -p1 -F10 < containers/use-static-fontconfig.patch
 
           make -s with-local-skia
           make -s optimized
+          test -s lib/skia.node
+          ls -lh lib/skia.node
           npm test
 
           node <<'NODE'
@@ -67,10 +75,19 @@ jobs:
             canvas.dispose()
           }
           NODE
-
-          mkdir -p build-output
-          cp lib/skia.node build-output/skia.node
           IN_CONTAINER
+
+      - name: Verify and stage the binary on the GitHub runner
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "GitHub workspace: $GITHUB_WORKSPACE"
+          echo "--- lib directory ---"
+          ls -lah "$GITHUB_WORKSPACE/lib"
+          test -s "$GITHUB_WORKSPACE/lib/skia.node"
+          mkdir -p "$GITHUB_WORKSPACE/build-output"
+          cp -v "$GITHUB_WORKSPACE/lib/skia.node" "$GITHUB_WORKSPACE/build-output/skia.node"
+          ls -lh "$GITHUB_WORKSPACE/build-output/skia.node"
 
       - name: Upload the compiled Linux binary
         uses: actions/upload-artifact@v4
