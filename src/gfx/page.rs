@@ -609,12 +609,79 @@ impl Page{
     crate::gfx::engine::catch_panic(|| {
       let cache = Cache::shared();
       let color_space = self.color_space.clone();
+      let dst_info = self.raw_info(options);
+
+      // For premultiplied RGBA output, wrap the caller's Node Buffer as Skia's
+      // raster surface. The canvas then draws into that exact memory: no
+      // intermediate Skia pixel allocation and no final read_pixels() copy.
+      if options.premultiplied && dst_info.color_type() == ColorType::RGBA8888{
+        let props = options.surface_props();
+        if let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
+          &dst_info, dst_buffer, dst_info.min_row_bytes(), Some(&props)
+        ){
+          let cached = may_snapshot(self.depth());
+          let (first, keep, backdrop) = match cached{
+            false => (0, false, None),
+            true => cache.export(self, options, &color_space, |snap, config|{
+              let backdrop = if snap.accepts(self, config){ snap.image.clone() }else{ None };
+              let first = if backdrop.is_some(){ snap.version.depth }else{ 0 };
+              (first, snap.recur(), backdrop)
+            })
+          };
+
+          // wrap_pixels does not initialize the caller's pixel slice.
+          // Clear first so untouched/transparent pixels match the standard path.
+          {
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::TRANSPARENT);
+            if let Some(image) = backdrop.as_ref(){
+              canvas.draw_image(image, (0,0), None);
+            }
+            canvas.set_matrix(&Matrix::scale((options.density, options.density)).into());
+            self.playback_from(canvas, first, None, Replay::Raster(cache));
+          }
+
+          // A cached SkImage must own its pixels; it cannot outlive this borrowed
+          // Node Buffer. Copy only when the existing deep-page snapshot cache asks
+          // for an updated snapshot. The actual frame is already rendered in place.
+          let cached_image = if keep{
+            surface.peek_pixels().and_then(|pixmap|{
+              let pixels = pixmap.bytes()?;
+              skia_safe::images::raster_from_data(
+                &dst_info,
+                skia_safe::Data::new_with_owner(pixels.to_vec()),
+                pixmap.row_bytes()
+              )
+            })
+          }else{
+            None
+          };
+
+          // Preserve the existing matte order: cache the transparent page first,
+          // then composite the matte underneath the completed frame.
+          if let Some(color) = options.matte.clone(){
+            surface.canvas().draw_color(color, BlendMode::DstOver);
+          }
+
+          drop(surface);
+
+          if let Some(image) = cached_image{
+            let bytes = dst_info.compute_min_byte_size() as u64;
+            cache.export(self, options, &color_space,
+              |snap, config| snap.store(Some(image), self, config, bytes));
+          }
+
+          return Ok(())
+        }
+      }
+
+      // Safe compatibility path for layouts the external raster surface cannot use.
+      // This preserves the existing color conversion and unpremultiplied behavior.
       let img_info = ImageInfo::new_n32_premul(self.scaled_dimensions(options.density), Some(color_space.clone()));
       let cached = may_snapshot(self.depth());
       let mut surface = engine.make_surface(&img_info, options, !cached)?;
       let canvas = surface.canvas();
 
-      // Match the normal export's snapshot reuse and incremental replay behavior.
       let (first, keep) = match cached{
         false => (0, false),
         true => cache.export(self, options, &color_space, |snap, config|{
@@ -639,11 +706,9 @@ impl Page{
         surface.canvas().draw_color(color, BlendMode::DstOver);
       }
 
-      // Preserve the regular export's surface-finalization step before reading pixels.
       let _image = surface.make_temporary_image()
         .ok_or("Could not snapshot canvas".to_string())?;
 
-      let dst_info = self.raw_info(options);
       if dst_info.compute_min_byte_size() != dst_buffer.len(){
         return Err("Direct raw output destination size changed during export".to_string())
       }
@@ -660,7 +725,6 @@ impl Page{
       }
     })
   }
-
   pub fn encoded_as(&self, options:ExportOptions, engine:RenderingEngine) -> Result<Vec<u8>, String> {
     if self.bounds.is_empty(){
       return Err("Width and height must be non-zero to generate an image".to_string())

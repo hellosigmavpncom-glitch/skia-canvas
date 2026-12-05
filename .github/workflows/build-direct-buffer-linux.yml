@@ -5,6 +5,10 @@ name: Build direct-buffer Linux addon
   push:
     branches:
       - main
+      - codex/external-pixel-surface
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -70,18 +74,40 @@ jobs:
             const ctx = canvas.getContext('2d')
             ctx.fillStyle = '#12aaff'
             ctx.fillRect(0, 0, 1280, 720)
+            ctx.globalAlpha = 0.37
+            ctx.fillStyle = '#ff6a12'
+            ctx.fillRect(31, 47, 603, 211)
+            ctx.globalAlpha = 1
+            const gradient = ctx.createLinearGradient(0, 0, 1280, 720)
+            gradient.addColorStop(0, 'rgba(20,240,130,0.12)')
+            gradient.addColorStop(0.5, 'rgba(140,30,255,0.76)')
+            gradient.addColorStop(1, 'rgba(255,40,90,0.31)')
+            ctx.fillStyle = gradient
+            ctx.fillRect(117, 89, 991, 577)
+            ctx.save()
+            ctx.translate(640.5, 360.5)
+            ctx.rotate(0.17)
+            ctx.fillStyle = 'rgba(255,255,255,0.43)'
+            ctx.fillRect(-230, -19, 460, 38)
+            ctx.restore()
+
             const normal = canvas.toBufferSync('raw', { premultiplied:true })
             const direct = canvas.toBufferDirect({ premultiplied:true })
+            const normalUnpremultiplied = canvas.toBufferSync('raw', { premultiplied:false })
+            const directFallback = canvas.toBufferDirect({ premultiplied:false })
             const result = {
               normalIsBuffer: Buffer.isBuffer(normal),
               directIsBuffer: Buffer.isBuffer(direct),
               expectedBytes: 1280 * 720 * 4,
               normalBytes: normal.length,
               directBytes: direct.length,
-              byteForByteEqual: normal.equals(direct)
+              directSurfaceByteForByteEqual: normal.equals(direct),
+              fallbackByteForByteEqual: normalUnpremultiplied.equals(directFallback)
             }
             console.log(JSON.stringify(result, null, 2))
-            if (!result.normalIsBuffer || !result.directIsBuffer || normal.length !== result.expectedBytes || direct.length !== result.expectedBytes || !normal.equals(direct)) process.exitCode = 1
+            if (!result.normalIsBuffer || !result.directIsBuffer ||
+                normal.length !== result.expectedBytes || direct.length !== result.expectedBytes ||
+                !result.directSurfaceByteForByteEqual || !result.fallbackByteForByteEqual) process.exitCode = 1
           } finally {
             canvas.dispose()
           }
