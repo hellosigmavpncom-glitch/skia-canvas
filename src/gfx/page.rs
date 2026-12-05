@@ -580,6 +580,87 @@ impl Page{
     self.flatten(matte, Replay::Vector)
   }
 
+  // The exact byte count for a raw export, using the same ImageInfo as the normal path.
+  pub fn raw_buffer_len(&self, options:&ExportOptions) -> Result<usize, String>{
+    if self.bounds.is_empty(){
+      return Err("Width and height must be non-zero to generate an image".to_string())
+    }
+    if options.format != "raw"{
+      return Err("Direct output is supported only for raw pixel exports".to_string())
+    }
+    let size = self.raw_info(options).compute_min_byte_size();
+    if size == 0{
+      return Err("Raw pixel export has an invalid output size".to_string())
+    }
+    Ok(size)
+  }
+
+  // CPU-only raw export into the caller's already-allocated Node Buffer.
+  // This deliberately runs inline so the borrowed byte slice never crosses a thread boundary.
+  pub fn write_raw_pixels_into(&self, options:&ExportOptions, engine:RenderingEngine, dst_buffer:&mut [u8]) -> Result<(), String>{
+    if !matches!(engine, RenderingEngine::CPU){
+      return Err("Direct raw output currently requires the CPU rendering engine".to_string())
+    }
+    let expected_len = self.raw_buffer_len(options)?;
+    if dst_buffer.len() != expected_len{
+      return Err(format!("Direct raw output buffer has {} bytes; expected {}", dst_buffer.len(), expected_len))
+    }
+
+    crate::gfx::engine::catch_panic(|| {
+      let cache = Cache::shared();
+      let color_space = self.color_space.clone();
+      let img_info = ImageInfo::new_n32_premul(self.scaled_dimensions(options.density), Some(color_space.clone()));
+      let cached = may_snapshot(self.depth());
+      let mut surface = engine.make_surface(&img_info, options, !cached)?;
+      let canvas = surface.canvas();
+
+      // Match the normal export's snapshot reuse and incremental replay behavior.
+      let (first, keep) = match cached{
+        false => (0, false),
+        true => cache.export(self, options, &color_space, |snap, config|{
+          let first = match snap.accepts(self, config){
+            true => { canvas.draw_image(snap.image.as_ref().unwrap(), (0,0), None); snap.version.depth }
+            false => 0
+          };
+          (first, snap.recur())
+        })
+      };
+
+      canvas.set_matrix(&Matrix::scale((options.density, options.density)).into());
+      self.playback_from(canvas, first, None, Replay::Raster(cache));
+
+      if keep && let Some(image) = surface.image_snapshot_with_bounds(img_info.bounds()){
+        let bytes = img_info.compute_min_byte_size() as u64;
+        cache.export(self, options, &color_space,
+          |snap, config| snap.store(Some(image), self, config, bytes));
+      }
+
+      if let Some(color) = options.matte.clone(){
+        surface.canvas().draw_color(color, BlendMode::DstOver);
+      }
+
+      // Preserve the regular export's surface-finalization step before reading pixels.
+      let _image = surface.make_temporary_image()
+        .ok_or("Could not snapshot canvas".to_string())?;
+
+      let dst_info = self.raw_info(options);
+      if dst_info.compute_min_byte_size() != dst_buffer.len(){
+        return Err("Direct raw output destination size changed during export".to_string())
+      }
+      let required_len = dst_info.min_row_bytes()
+        .checked_mul(dst_info.height() as usize)
+        .ok_or("Direct raw output row layout overflowed".to_string())?;
+      if required_len > dst_buffer.len(){
+        return Err("Direct raw output destination is smaller than the required row layout".to_string())
+      }
+
+      match surface.read_pixels(&dst_info, dst_buffer, dst_info.min_row_bytes(), (0,0)){
+        true => Ok(()),
+        false => Err(format!("Could not encode as raw ({:?})", options.color_type))
+      }
+    })
+  }
+
   pub fn encoded_as(&self, options:ExportOptions, engine:RenderingEngine) -> Result<Vec<u8>, String> {
     if self.bounds.is_empty(){
       return Err("Width and height must be non-zero to generate an image".to_string())

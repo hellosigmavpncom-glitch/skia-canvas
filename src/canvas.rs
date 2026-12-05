@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 use std::cell::RefCell;
 use neon::prelude::*;
+use neon::types::buffer::TypedArray;
 use skia_safe::SurfaceProps;
 use serde_json::json;
 use crate::bridge::*;
@@ -172,6 +173,37 @@ pub fn toBufferSync(mut cx: FunctionContext) -> JsResult<JsValue> {
       let buffer = JsBuffer::from_slice(&mut cx, &data)?;
       Ok(buffer.upcast::<JsValue>())
     },
+    Err(msg) => cx.throw_error(msg)
+  }
+}
+
+// Synchronous CPU-only raw export that writes into the final Node Buffer.
+pub fn toBufferDirect(mut cx: FunctionContext) -> JsResult<JsValue> {
+  let this = cx.argument::<BoxedCanvas>(0)?;
+  let options = export_options_arg(&mut cx, 2)?;
+  if options.format != "raw"{
+    return cx.throw_type_error("Direct output is supported only for raw pixel exports")
+  }
+  let pages = pages_arg(&mut cx, 1, &this)?;
+  if pages.len() == 0{
+    return cx.throw_error("No canvas page is available for raw export")
+  }
+  if !matches!(pages.engine, gfx::RenderingEngine::CPU){
+    return cx.throw_type_error("Direct raw output currently requires the CPU rendering engine")
+  }
+
+  let byte_len = match pages.first().raw_buffer_len(&options){
+    Ok(size) => size,
+    Err(msg) => return cx.throw_error(msg)
+  };
+  let mut buffer = cx.buffer(byte_len)?;
+  let result = {
+    let dst_buffer = buffer.as_mut_slice(&mut cx);
+    pages.first().write_raw_pixels_into(&options, pages.engine, dst_buffer)
+  };
+
+  match result{
+    Ok(()) => Ok(buffer.upcast::<JsValue>()),
     Err(msg) => cx.throw_error(msg)
   }
 }

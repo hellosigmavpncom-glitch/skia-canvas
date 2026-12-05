@@ -464,6 +464,8 @@ export class Canvas {
   toFileSync(filename: string | URL, options?: SaveOptions): void
   /** [Skia Canvas Docs](https://skia-canvas.org/api/canvas#tobuffer) */
   toBufferSync(format?: ExportFormat, options?: ExportOptions): Buffer
+  /** CPU-only raw pixel export into the final Node Buffer; requires `gpu: false`. */
+  toBufferDirect(options?: ExportOptions): Buffer
   /** @deprecated {@link Canvas.toDataURL()} is now synchronous; use it instead */
   toDataURLSync(format?: ExportFormat, options?: ExportOptions): string
   /** [Skia Canvas Docs](https://skia-canvas.org/api/canvas#tourl) */
