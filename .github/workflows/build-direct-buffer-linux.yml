@@ -13,7 +13,7 @@ jobs:
   build-linux-x64:
     name: Build and test Linux x64 (glibc)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Check out the fork
         uses: actions/checkout@v7
@@ -21,16 +21,32 @@ jobs:
       - name: Build the project's Linux build container
         run: docker build --build-arg TARGETARCH=amd64 -f containers/Dockerfile.glibc -t skia-canvas-builder:glibc containers
 
-      - name: Compile and test the native addon inside the Linux container
+      - name: Build inside Docker and copy the addon back to GitHub Actions
         shell: bash
         run: |
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -w /workspace \
-            skia-canvas-builder:glibc \
-            bash -s <<'IN_CONTAINER'
           set -euxo pipefail
-          trap 'status=$?; echo "--- container diagnostic ---"; pwd; ls -lah; echo "--- lib contents ---"; ls -lah lib || true; echo "--- native binaries found ---"; find . -maxdepth 5 -type f \( -name "skia.node" -o -name "libskia_canvas*.so" \) -print || true; exit "$status"' EXIT
+          CONTAINER="skia-direct-buffer-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          cat > "$RUNNER_TEMP/build-inside-container.sh" <<'IN_CONTAINER'
+          #!/usr/bin/env bash
+          set -euxo pipefail
+          cd /workspace
+          on_exit() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "--- build diagnostic ---"
+              pwd
+              ls -lah
+              echo "--- lib ---"
+              ls -lah lib || true
+              echo "--- native outputs ---"
+              find target lib -maxdepth 7 -type f \( -name "skia.node" -o -name "libskia_canvas*.so" \) -print 2>/dev/null || true
+            fi
+            exit "$status"
+          }
+          trap on_exit EXIT
 
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -38,8 +54,7 @@ jobs:
 
           SKIA_VERSION="$(make -s skia-version)"
           echo "Using rust-skia tag: $SKIA_VERSION"
-          git clone --depth 1 --branch "$SKIA_VERSION" --recurse-submodules -j8 \
-            https://github.com/rust-skia/rust-skia.git ../rust-skia
+          git clone --depth 1 --branch "$SKIA_VERSION" --recurse-submodules -j8 https://github.com/rust-skia/rust-skia.git ../rust-skia
           patch -d ../rust-skia -p1 -F10 < containers/use-static-fontconfig.patch
 
           make -s with-local-skia
@@ -66,27 +81,23 @@ jobs:
               byteForByteEqual: normal.equals(direct)
             }
             console.log(JSON.stringify(result, null, 2))
-            if (!result.normalIsBuffer || !result.directIsBuffer ||
-                normal.length !== result.expectedBytes ||
-                direct.length !== result.expectedBytes || !normal.equals(direct)) {
-              process.exitCode = 1
-            }
+            if (!result.normalIsBuffer || !result.directIsBuffer || normal.length !== result.expectedBytes || direct.length !== result.expectedBytes || !normal.equals(direct)) process.exitCode = 1
           } finally {
             canvas.dispose()
           }
           NODE
           IN_CONTAINER
 
-      - name: Verify and stage the binary on the GitHub runner
-        shell: bash
-        run: |
-          set -euxo pipefail
-          echo "GitHub workspace: $GITHUB_WORKSPACE"
-          echo "--- lib directory ---"
-          ls -lah "$GITHUB_WORKSPACE/lib"
-          test -s "$GITHUB_WORKSPACE/lib/skia.node"
+          docker create --name "$CONTAINER" --entrypoint bash skia-canvas-builder:glibc -lc 'sleep infinity'
+          docker start "$CONTAINER" >/dev/null
+          docker exec "$CONTAINER" mkdir -p /workspace
+          docker cp "$GITHUB_WORKSPACE/." "$CONTAINER:/workspace/"
+          docker cp "$RUNNER_TEMP/build-inside-container.sh" "$CONTAINER:/tmp/build-inside-container.sh"
+          docker exec "$CONTAINER" bash -lc 'chmod +x /tmp/build-inside-container.sh && /tmp/build-inside-container.sh'
+
           mkdir -p "$GITHUB_WORKSPACE/build-output"
-          cp -v "$GITHUB_WORKSPACE/lib/skia.node" "$GITHUB_WORKSPACE/build-output/skia.node"
+          docker cp "$CONTAINER:/workspace/lib/skia.node" "$GITHUB_WORKSPACE/build-output/skia.node"
+          test -s "$GITHUB_WORKSPACE/build-output/skia.node"
           ls -lh "$GITHUB_WORKSPACE/build-output/skia.node"
 
       - name: Upload the compiled Linux binary
