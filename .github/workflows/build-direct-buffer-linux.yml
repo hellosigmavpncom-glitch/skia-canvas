@@ -1,1 +1,78 @@
+name: Build direct-buffer Linux addon
 
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux-x64:
+    name: Build and test Linux x64 (glibc)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@v4
+
+      - name: Build the project's Linux build container
+        run: docker build --build-arg TARGETARCH=amd64 -f Dockerfile.glibc -t skia-canvas-builder:glibc containers
+
+      - name: Compile and test the native addon inside the Linux container
+        shell: bash
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            skia-canvas-builder:glibc \
+            bash -s <<'IN_CONTAINER'
+          set -euo pipefail
+
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export CARGO_TERM_COLOR=always
+
+          SKIA_VERSION="$(make -s skia-version)"
+          git clone --depth 1 --branch "$SKIA_VERSION" --recurse-submodules -j8 \
+            https://github.com/rust-skia/rust-skia.git ../rust-skia
+          patch -d ../rust-skia -p1 -F10 < containers/use-static-fontconfig.patch
+
+          make -s with-local-skia
+          make -s optimized
+          npm test
+
+          node <<'NODE'
+          const { Canvas } = require('./lib')
+          const canvas = new Canvas(1280, 720, { gpu:false })
+          try {
+            const ctx = canvas.getContext('2d')
+            ctx.fillStyle = '#12aaff'
+            ctx.fillRect(0, 0, 1280, 720)
+            const normal = canvas.toBufferSync('raw', { premultiplied:true })
+            const direct = canvas.toBufferDirect({ premultiplied:true })
+            const result = {
+              normalIsBuffer: Buffer.isBuffer(normal),
+              directIsBuffer: Buffer.isBuffer(direct),
+              expectedBytes: 1280 * 720 * 4,
+              normalBytes: normal.length,
+              directBytes: direct.length,
+              byteForByteEqual: normal.equals(direct)
+            }
+            console.log(JSON.stringify(result, null, 2))
+            if (!result.normalIsBuffer || !result.directIsBuffer ||
+                normal.length !== result.expectedBytes ||
+                direct.length !== result.expectedBytes || !normal.equals(direct)) {
+              process.exitCode = 1
+            }
+          } finally {
+            canvas.dispose()
+          }
+          NODE
+
+          mkdir -p build-output
+          cp lib/skia.node build-output/skia.node
+          IN_CONTAINER
+
+      - name: Upload the compiled Linux binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: skia-canvas-linux-x64-glibc
+          path: build-output/skia.node
+          if-no-files-found: error
+          retention-days: 7
