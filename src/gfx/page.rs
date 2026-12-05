@@ -641,18 +641,12 @@ impl Page{
             self.playback_from(canvas, first, None, Replay::Raster(cache));
           }
 
-          // A cached SkImage must own its pixels; it cannot outlive this borrowed
-          // Node Buffer. Copy only when the existing deep-page snapshot cache asks
-          // for an updated snapshot. The actual frame is already rendered in place.
+          // A cached SkImage must own its pixels; it cannot borrow the Node Buffer
+          // after this call returns. Take the regular immutable Skia snapshot only
+          // when the deep-page cache asks for one. The direct frame path avoids an
+          // additional Rust Vec allocation and explicit pixel-copy operation.
           let cached_image = if keep{
-            surface.peek_pixels().and_then(|pixmap|{
-              let pixels = pixmap.bytes()?;
-              skia_safe::images::raster_from_data(
-                &dst_info,
-                skia_safe::Data::new_with_owner(pixels.to_vec()),
-                pixmap.row_bytes()
-              )
-            })
+            surface.image_snapshot_with_bounds(dst_info.bounds())
           }else{
             None
           };
