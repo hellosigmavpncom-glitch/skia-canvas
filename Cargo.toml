@@ -45,7 +45,7 @@ read-fonts = "0.43" # must be the same version hayro uses
 write-fonts = "=0.52.0" # must be the sibling release to read-fonts
 wuff = "0.2"
 memmap2 = "0.9"
-skia-safe = { version = "0.158.0", features = ["textlayout", "webp", "svg"] }
+skia-safe = { git = "https://github.com/hellosigmavpncom-glitch/rust-skia.git", branch = "optimize/skia-bindings", features = ["textlayout", "webp", "svg"] }
 
 # vulkan
 ash = { version = "0.38.0", optional = true }
