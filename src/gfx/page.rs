@@ -611,8 +611,8 @@ impl Page{
       let color_space = self.color_space.clone();
       let dst_info = self.raw_info(options);
 
-      // Use the same native N32 premultiplied raster format as the regular exporter,
-      // but wrap the caller's Buffer directly. This preserves Skia's exact blending path.
+      // Experimental path: render premultiplied RGBA pixels directly into the caller's Buffer.
+      // This avoids a post-render channel swap; benchmark and byte-compare against the standard exporter.
       if options.premultiplied && dst_info.color_type() == ColorType::RGBA8888{
         let surface_info = ImageInfo::new(self.scaled_dimensions(options.density), ColorType::RGBA8888, AlphaType::Premul, Some(color_space.clone()));
         let props = options.surface_props();
