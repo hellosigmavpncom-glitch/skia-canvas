@@ -1,0 +1,108 @@
+name: Compile direct raw exporter (Linux)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-x64:
+    name: Build and test Linux x64 native addon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out experimental branch
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up current stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Install Linux build dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev
+
+      - name: Record build versions
+        id: skia
+        run: |
+          echo "rustc=$(rustc --version)" >> "$GITHUB_STEP_SUMMARY"
+          echo "cargo=$(cargo --version)" >> "$GITHUB_STEP_SUMMARY"
+          echo "node=$(node --version)" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$(make -s skia-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prebuilt Skia cache
+        id: skia-cache
+        uses: actions/cache@v6
+        with:
+          path: /tmp/skia-binaries
+          key: skia-crates-${{ runner.os }}-${{ runner.arch }}-${{ steps.skia.outputs.version }}
+
+      - name: Use cached Skia binaries
+        if: steps.skia-cache.outputs.cache-hit == 'true'
+        run: echo "SKIA_BINARIES_URL=file:///tmp/skia-binaries/skia.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Install JavaScript dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Compile native addon
+        run: make optimized
+
+      - name: Run upstream test suite
+        id: unit-tests
+        continue-on-error: true
+        run: npm test
+
+      - name: Compare raw pixels and benchmark
+        id: raw-check
+        continue-on-error: true
+        run: node tests/direct-raw-export-check.mjs 2>&1 | tee direct-raw-export-check.txt
+
+      - name: Check native shared-library dependencies
+        if: always() && hashFiles('lib/skia.node') != ''
+        run: |
+          ldd lib/skia.node | tee native-linkage.txt
+          if grep -q 'not found' native-linkage.txt; then
+            echo "A native shared-library dependency is missing."
+            exit 1
+          fi
+          file lib/skia.node | tee -a native-linkage.txt
+
+      - name: Save compiled Skia cache
+        if: success() && steps.skia-cache.outputs.cache-hit != 'true'
+        run: |
+          out=$(find target/release/build -type d -path '*skia-bindings*/out/skia' | head -1)
+          [ -n "$out" ] || { echo "Skia build output was not found"; exit 1; }
+          mkdir -p /tmp/pkg/skia-binaries /tmp/skia-binaries
+          cp "$out"/*.a "$out"/bindings.rs /tmp/pkg/skia-binaries/
+          tar czf /tmp/skia-binaries/skia.tar.gz -C /tmp/pkg skia-binaries
+
+      - name: Upload Linux native addon
+        if: always() && hashFiles('lib/skia.node') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: skia-canvas-direct-raw-linux-x64
+          path: |
+            lib/skia.node
+            direct-raw-export-check.txt
+            native-linkage.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Require tests and pixel comparison to pass
+        if: always()
+        env:
+          UNIT_TEST_OUTCOME: ${{ steps.unit-tests.outcome }}
+          RAW_CHECK_OUTCOME: ${{ steps.raw-check.outcome }}
+        run: |
+          if [ "$UNIT_TEST_OUTCOME" != "success" ] || [ "$RAW_CHECK_OUTCOME" != "success" ]; then
+            echo "Build artifact was uploaded if available, but validation failed."
+            exit 1
+          fi
