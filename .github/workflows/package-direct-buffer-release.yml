@@ -93,12 +93,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload buffer "$GITHUB_WORKSPACE/package-output/skia-canvas-4.0.2-direct-surface.1.tgz" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload buffer "$GITHUB_WORKSPACE/package-output/skia-canvas-4.0.2-direct-raw-wrap.1.tgz" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Upload raw-wrap package as a workflow artifact too
         uses: actions/upload-artifact@v4
         with:
           name: skia-canvas-4.0.2-direct-raw-wrap.1-linux-x64-glibc
-          path: package-output/skia-canvas-4.0.2-direct-surface.1.tgz
+          path: package-output/skia-canvas-4.0.2-direct-raw-wrap.1.tgz
           if-no-files-found: error
           retention-days: 14
