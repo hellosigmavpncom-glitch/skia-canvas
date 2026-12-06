@@ -85,10 +85,10 @@ containers:
 
 # linux-build helpers
 skia-version:
-	@awk '/^name = "skia-safe"$/ { in_skia=1; next } in_skia && /^version = / { gsub(/"/, "", $3); print $3; found=1; exit } END { if (!found) exit 1 }' Cargo.lock
+	@awk '/^name = "skia-safe"$$/ { in_skia=1; next } in_skia && /^version = / { gsub(/"/, "", $$3); print $$3; found=1; exit } END { if (!found) exit 1 }' Cargo.lock
 
 rust-skia-revision:
-	@awk '/^name = "skia-safe"$/ { in_skia=1; next } in_skia && /^\[\[package\]\]$/ { exit } in_skia && /^source = / { sub(/^.*#/, "", $0); sub(/"$/, "", $0); print; found=1; exit } END { if (!found) exit 1 }' Cargo.lock
+	@awk '/^name = "skia-safe"$$/ { in_skia=1; next } in_skia && /^\[\[package\]\]$$/ { exit } in_skia && /^source = / { sub(/^.*#/, "", $$0); sub(/"$$/, "", $$0); print; found=1; exit } END { if (!found) exit 1 }' Cargo.lock
 
 with-local-skia:
 	echo '' >> Cargo.toml
