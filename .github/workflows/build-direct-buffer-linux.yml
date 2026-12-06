@@ -86,6 +86,9 @@ jobs:
             canvas.dispose()
           }
           NODE
+
+          mkdir -p build-output
+          node tests/direct-raw-export-check.mjs | tee build-output/direct-raw-export-check.txt
           IN_CONTAINER
 
           docker create --name "$CONTAINER" --entrypoint bash skia-canvas-builder:glibc -lc 'sleep infinity'
@@ -97,13 +100,17 @@ jobs:
 
           mkdir -p "$GITHUB_WORKSPACE/build-output"
           docker cp "$CONTAINER:/workspace/lib/skia.node" "$GITHUB_WORKSPACE/build-output/skia.node"
+          docker cp "$CONTAINER:/workspace/build-output/direct-raw-export-check.txt" "$GITHUB_WORKSPACE/build-output/direct-raw-export-check.txt"
           test -s "$GITHUB_WORKSPACE/build-output/skia.node"
-          ls -lh "$GITHUB_WORKSPACE/build-output/skia.node"
+          test -s "$GITHUB_WORKSPACE/build-output/direct-raw-export-check.txt"
+          ls -lh "$GITHUB_WORKSPACE/build-output/"
 
       - name: Upload the compiled Linux binary
         uses: actions/upload-artifact@v4
         with:
           name: skia-canvas-linux-x64-glibc
-          path: build-output/skia.node
+          path: |
+            build-output/skia.node
+            build-output/direct-raw-export-check.txt
           if-no-files-found: error
           retention-days: 7
