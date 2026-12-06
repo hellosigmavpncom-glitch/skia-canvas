@@ -2086,7 +2086,7 @@ dependencies = [
 [[package]]
 name = "skia-safe"
 version = "0.158.0"
-source = "git+https://github.com/hellosigmavpncom-glitch/rust-skia.git?branch=optimize%2Fskia-bindings#e381868b9c4a51a5fc71b47f10ca640c798a5a4e"
+source = "git+https://github.com/hellosigmavpncom-glitch/rust-skia.git?branch=optimize%2Fskia-bindings#35a90976fba8925616bffc147b6c7db3cfa9466a"
 dependencies = [
  "base64",
  "bitflags 2.13.2",
