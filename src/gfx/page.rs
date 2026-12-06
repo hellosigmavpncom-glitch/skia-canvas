@@ -614,7 +614,7 @@ impl Page{
       // Use the same native N32 premultiplied raster format as the regular exporter,
       // but wrap the caller's Buffer directly. This preserves Skia's exact blending path.
       if options.premultiplied && dst_info.color_type() == ColorType::RGBA8888{
-        let surface_info = ImageInfo::new_n32_premul(self.scaled_dimensions(options.density), Some(color_space.clone()));
+        let surface_info = ImageInfo::new(self.scaled_dimensions(options.density), ColorType::RGBA8888, AlphaType::Premul, Some(color_space.clone()));
         let props = options.surface_props();
         if let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
           &surface_info, dst_buffer, surface_info.min_row_bytes(), Some(&props)
@@ -662,17 +662,9 @@ impl Page{
               |snap, config| snap.store(Some(image), self, config, bytes));
           }
 
-          // The public raw format is RGBA. On platforms where N32 is BGRA,
-          // convert the channel order in place without allocating another buffer.
-          match (surface_info.color_type(), dst_info.color_type()){
-            (ColorType::BGRA8888, ColorType::RGBA8888) => {
-              for pixel in dst_buffer.chunks_exact_mut(4){ pixel.swap(0, 2); }
-            }
-            (ColorType::RGBA8888, ColorType::RGBA8888) => {}
-            (actual, expected) => {
-              return Err(format!("Unsupported direct raw channel conversion: {:?} to {:?}", actual, expected))
-            }
-          }
+          // Render directly in the public RGBA channel order. This experiment avoids
+          // the per-pixel post-render BGRA-to-RGBA conversion; benchmark against the
+          // standard exporter because RGBA raster blending may have different costs.
 
           return Ok(())
         }
