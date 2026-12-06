@@ -1,9 +1,15 @@
-name: Package direct-buffer Linux npm release
+name: Package direct-surface Linux npm release
 
 'on':
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/package-direct-buffer-release.yml
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
@@ -14,27 +20,27 @@ jobs:
       - name: Check out the fork
         uses: actions/checkout@v7
 
-      - name: Download the published native binary
+      - name: Download the verified native addon
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euxo pipefail
-          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/buffer/skia-canvas-linux-x64-glibc.1.zip"
-          curl --fail --location --retry 3 "$URL" -o "$RUNNER_TEMP/skia-native.zip"
-          unzip -l "$RUNNER_TEMP/skia-native.zip"
-          ENTRY="$(unzip -Z1 "$RUNNER_TEMP/skia-native.zip" | grep -E '(^|/)skia\.node$' | head -n 1)"
-          test -n "$ENTRY"
+          BUILD_RUN_ID="47587496860"
+          NATIVE_DIR="$RUNNER_TEMP/native"
+          mkdir -p "$NATIVE_DIR"
+          gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --name skia-canvas-linux-x64-glibc --dir "$NATIVE_DIR"
+          test -s "$NATIVE_DIR/skia.node"
+          file "$NATIVE_DIR/skia.node"
+          readelf -h "$NATIVE_DIR/skia.node" | grep -E 'Class:|Machine:'
           mkdir -p "$RUNNER_TEMP/package-stage/lib"
-          unzip -p "$RUNNER_TEMP/skia-native.zip" "$ENTRY" > "$RUNNER_TEMP/package-stage/lib/skia.node"
-          test -s "$RUNNER_TEMP/package-stage/lib/skia.node"
-          file "$RUNNER_TEMP/package-stage/lib/skia.node"
-          readelf -h "$RUNNER_TEMP/package-stage/lib/skia.node" | grep -E 'Class:|Machine:'
+          cp "$NATIVE_DIR/skia.node" "$RUNNER_TEMP/package-stage/lib/skia.node"
 
-      - name: Assemble a complete installable package
+      - name: Assemble and validate the installable package
         shell: bash
         run: |
           set -euxo pipefail
           STAGE="$RUNNER_TEMP/package-stage"
-          mkdir -p "$STAGE/lib"
           cp -a lib/. "$STAGE/lib/"
           cp package.json "$STAGE/package.json"
           cp README.md "$STAGE/README.md"
@@ -42,31 +48,32 @@ jobs:
           const fs = require('node:fs')
           const path = process.argv[2]
           const pkg = JSON.parse(fs.readFileSync(path, 'utf8'))
-          pkg.version = '4.0.2-direct-buffer.1'
+          pkg.version = '4.0.2-direct-surface.1'
           pkg.repository = { type:'git', url:'git+https://github.com/hellosigmavpncom-glitch/skia-canvas.git' }
           pkg.files = ['lib/*js', 'lib/*ts', 'lib/skia.node', 'lib/classes/*js', 'lib/fonts']
           fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n')
           NODE
           grep -q 'toBufferDirect' "$STAGE/lib/classes/canvas.js"
-          grep -q 'lib/skia.node' "$STAGE/package.json"
+          test -s "$STAGE/lib/skia.node"
           mkdir -p "$GITHUB_WORKSPACE/package-output"
           npm pack "$STAGE" --pack-destination "$GITHUB_WORKSPACE/package-output"
-          TARBALL="$GITHUB_WORKSPACE/package-output/skia-canvas-4.0.2-direct-buffer.1.tgz"
+          TARBALL="$GITHUB_WORKSPACE/package-output/skia-canvas-4.0.2-direct-surface.1.tgz"
           test -s "$TARBALL"
           tar -tzf "$TARBALL" | grep -E '^package/lib/skia\.node$'
           tar -tzf "$TARBALL" | grep -E '^package/lib/classes/canvas\.js$'
+          sha512sum "$TARBALL"
           ls -lh "$TARBALL"
 
       - name: Attach the installable package to the existing release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload buffer "$GITHUB_WORKSPACE/package-output/skia-canvas-4.0.2-direct-buffer.1.tgz" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload buffer "$GITHUB_WORKSPACE/package-output/skia-canvas-4.0.2-direct-surface.1.tgz" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Upload package as a workflow artifact too
         uses: actions/upload-artifact@v4
         with:
-          name: skia-canvas-4.0.2-direct-buffer.1-linux-x64-glibc
-          path: package-output/skia-canvas-4.0.2-direct-buffer.1.tgz
+          name: skia-canvas-4.0.2-direct-surface.1-linux-x64-glibc
+          path: package-output/skia-canvas-4.0.2-direct-surface.1.tgz
           if-no-files-found: error
           retention-days: 14
