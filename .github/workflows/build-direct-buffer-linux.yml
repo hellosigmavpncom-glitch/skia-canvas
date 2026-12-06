@@ -56,9 +56,13 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           export CARGO_TERM_COLOR=always
 
-          SKIA_VERSION="$(make -s skia-version)"
-          echo "Using rust-skia tag: $SKIA_VERSION"
-          git clone --depth 1 --branch "$SKIA_VERSION" --recurse-submodules -j8 https://github.com/rust-skia/rust-skia.git ../rust-skia
+          RUST_SKIA_REVISION="$(make -s rust-skia-revision)"
+          echo "Using pinned rust-skia commit: $RUST_SKIA_REVISION"
+          git init ../rust-skia
+          git -C ../rust-skia remote add origin https://github.com/hellosigmavpncom-glitch/rust-skia.git
+          git -C ../rust-skia fetch --depth 1 origin "$RUST_SKIA_REVISION"
+          git -C ../rust-skia checkout --detach FETCH_HEAD
+          git -C ../rust-skia submodule update --init --depth 1 -- skia-bindings/skia
           patch -d ../rust-skia -p1 -F10 < containers/use-static-fontconfig.patch
 
           make -s with-local-skia

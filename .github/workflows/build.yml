@@ -130,11 +130,12 @@ jobs:
       run: |
         git clone --depth 1 --branch $REF ${SERVER}/${REPO} skia-canvas
         echo "skia-version=$(make -sC skia-canvas skia-version)" >> $GITHUB_OUTPUT
+        echo "rust-skia-revision=$(make -sC skia-canvas rust-skia-revision)" >> $GITHUB_OUTPUT
 
     - name: Restore compiled Skia
       id: skia-cache
       env:
-        CACHE_REF: ghcr.io/${{ github.repository }}-cache:${{ matrix.libc }}-${{ matrix.arch }}-${{ steps.skia-canvas.outputs.skia-version }}-${{ hashFiles('skia-canvas/containers/**') }}
+        CACHE_REF: ghcr.io/${{ github.repository }}-cache:${{ matrix.libc }}-${{ matrix.arch }}-${{ steps.skia-canvas.outputs.skia-version }}-${{ hashFiles('skia-canvas/containers/**', 'skia-canvas/Cargo.lock') }}
         CR_PAT: ${{ secrets.CR_PAT }}
       run: |
         case "${{ matrix.arch }}" in x64) ARCH=amd64 ;; *) ARCH=arm64 ;; esac
@@ -150,14 +151,18 @@ jobs:
           echo "no cached Skia for $CACHE_REF — building from source"
         fi
 
-    - name: Checkout rust-skia and apply static deps patch
+    - name: Checkout pinned rust-skia and apply static deps patch
       env:
-        TAG: ${{ steps.skia-canvas.outputs.skia-version }}
+        REVISION: ${{ steps.skia-canvas.outputs.rust-skia-revision }}
         CACHED: ${{ steps.skia-cache.outputs.hit }}
       run: |
-        SUBMODULES=""
-        [ "$CACHED" = "true" ] || SUBMODULES="--recurse-submodules -j8"
-        git clone --depth 1 --branch "$TAG" $SUBMODULES https://github.com/rust-skia/rust-skia.git
+        git init rust-skia
+        git -C rust-skia remote add origin https://github.com/hellosigmavpncom-glitch/rust-skia.git
+        git -C rust-skia fetch --depth 1 origin "$REVISION"
+        git -C rust-skia checkout --detach FETCH_HEAD
+        if [ "$CACHED" != "true" ]; then
+          git -C rust-skia submodule update --init --depth 1 -- skia-bindings/skia
+        fi
         patch -d rust-skia -p1 -F10 < ./skia-canvas/containers/use-static-fontconfig.patch
 
     - name: Use cached Skia

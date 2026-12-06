@@ -6,7 +6,7 @@ PACKAGE_VERSION = $(shell npm run env | grep npm_package_version | sed -e 's/^.*
 PRERELEASE_FLAG = $(if $(findstring -,$(PACKAGE_VERSION)),--prerelease)
 NPM_VERSION = $(shell npm view skia-canvas version)
 CONTAINER_VERSION ?= $(shell date +%Y.%m)
-.PHONY: optimized dev test debug visual check clean distclean bump release containers skia-version with-local-skia
+.PHONY: optimized dev test debug visual check clean distclean bump release containers skia-version rust-skia-revision with-local-skia
 .DEFAULT_GOAL := $(LIB)
 
 $(NPM):
@@ -85,10 +85,13 @@ containers:
 
 # linux-build helpers
 skia-version:
-	@grep -m 1 '^skia-safe' Cargo.toml | egrep -o '[0-9\.]+'
+	@awk '/^name = "skia-safe"$/ { in_skia=1; next } in_skia && /^version = / { gsub(/"/, "", $3); print $3; found=1; exit } END { if (!found) exit 1 }' Cargo.lock
+
+rust-skia-revision:
+	@awk '/^name = "skia-safe"$/ { in_skia=1; next } in_skia && /^\[\[package\]\]$/ { exit } in_skia && /^source = / { sub(/^.*#/, "", $0); sub(/"$/, "", $0); print; found=1; exit } END { if (!found) exit 1 }' Cargo.lock
 
 with-local-skia:
 	echo '' >> Cargo.toml
-	echo '[patch.crates-io]' >> Cargo.toml
+	echo '[patch."https://github.com/hellosigmavpncom-glitch/rust-skia.git"]' >> Cargo.toml
 	echo 'skia-safe = { path = "../rust-skia/skia-safe" }' >> Cargo.toml
 	echo 'skia-bindings = { path = "../rust-skia/skia-bindings" }' >> Cargo.toml

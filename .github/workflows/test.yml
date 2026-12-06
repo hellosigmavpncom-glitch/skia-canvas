@@ -40,6 +40,15 @@ jobs:
       with:
         toolchain: stable
 
+    - name: Upgrade LLVM (Windows only)
+      if: ${{ matrix.os == 'windows-latest' }}
+      run: choco upgrade llvm -y
+
+    - name: Verify LLVM (Windows only)
+      if: ${{ matrix.os == 'windows-latest' }}
+      shell: pwsh
+      run: clang-cl --version
+
     - name: Prepare Linux build
       if: ${{ startsWith(matrix.os, 'ubuntu') }}
       id: skia
@@ -53,7 +62,7 @@ jobs:
       uses: actions/cache@v6
       with:
         path: /tmp/skia-binaries
-        key: skia-crates-${{ runner.os }}-${{ runner.arch }}-${{ steps.skia.outputs.version }}
+        key: skia-crates-${{ runner.os }}-${{ runner.arch }}-${{ steps.skia.outputs.version }}-${{ hashFiles('Cargo.lock') }}
 
     - name: Use cached Skia (Linux only)
       if: ${{ startsWith(matrix.os, 'ubuntu') && steps.skia-cache.outputs.cache-hit == 'true' }}
