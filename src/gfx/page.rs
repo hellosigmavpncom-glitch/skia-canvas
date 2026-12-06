@@ -609,12 +609,82 @@ impl Page{
     crate::gfx::engine::catch_panic(|| {
       let cache = Cache::shared();
       let color_space = self.color_space.clone();
+      let dst_info = self.raw_info(options);
+
+      // Use the same native N32 premultiplied raster format as the regular exporter,
+      // but wrap the caller's Buffer directly. This preserves Skia's exact blending path.
+      if options.premultiplied && dst_info.color_type() == ColorType::RGBA8888{
+        let surface_info = ImageInfo::new_n32_premul(self.scaled_dimensions(options.density), Some(color_space.clone()));
+        let props = options.surface_props();
+        if let Some(mut surface) = skia_safe::surfaces::wrap_pixels(
+          &surface_info, dst_buffer, surface_info.min_row_bytes(), Some(&props)
+        ){
+          let cached = may_snapshot(self.depth());
+          let (first, keep, backdrop) = match cached{
+            false => (0, false, None),
+            true => cache.export(self, options, &color_space, |snap, config|{
+              let backdrop = if snap.accepts(self, config){ snap.image.clone() }else{ None };
+              let first = if backdrop.is_some(){ snap.version.depth }else{ 0 };
+              (first, snap.recur(), backdrop)
+            })
+          };
+
+          // wrap_pixels does not initialize the caller's pixel slice.
+          // Clear first so untouched/transparent pixels match the standard path.
+          {
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::TRANSPARENT);
+            if let Some(image) = backdrop.as_ref(){
+              canvas.draw_image(image, (0,0), None);
+            }
+            canvas.set_matrix(&Matrix::scale((options.density, options.density)).into());
+            self.playback_from(canvas, first, None, Replay::Raster(cache));
+          }
+
+          // Snapshot before changing channel order so cached images retain native N32 pixels.
+          let cached_image = if keep{
+            surface.image_snapshot_with_bounds(surface_info.bounds())
+          }else{
+            None
+          };
+
+          // Preserve the existing matte order: cache the transparent page first,
+          // then composite the matte underneath the completed frame.
+          if let Some(color) = options.matte.clone(){
+            surface.canvas().draw_color(color, BlendMode::DstOver);
+          }
+
+          drop(surface);
+
+          if let Some(image) = cached_image{
+            let bytes = surface_info.compute_min_byte_size() as u64;
+            cache.export(self, options, &color_space,
+              |snap, config| snap.store(Some(image), self, config, bytes));
+          }
+
+          // The public raw format is RGBA. On platforms where N32 is BGRA,
+          // convert the channel order in place without allocating another buffer.
+          match (surface_info.color_type(), dst_info.color_type()){
+            (ColorType::BGRA8888, ColorType::RGBA8888) => {
+              for pixel in dst_buffer.chunks_exact_mut(4){ pixel.swap(0, 2); }
+            }
+            (ColorType::RGBA8888, ColorType::RGBA8888) => {}
+            (actual, expected) => {
+              return Err(format!("Unsupported direct raw channel conversion: {:?} to {:?}", actual, expected))
+            }
+          }
+
+          return Ok(())
+        }
+      }
+
+      // Safe compatibility path for layouts the external raster surface cannot use.
+      // This preserves the existing color conversion and unpremultiplied behavior.
       let img_info = ImageInfo::new_n32_premul(self.scaled_dimensions(options.density), Some(color_space.clone()));
       let cached = may_snapshot(self.depth());
       let mut surface = engine.make_surface(&img_info, options, !cached)?;
       let canvas = surface.canvas();
 
-      // Match the normal export's snapshot reuse and incremental replay behavior.
       let (first, keep) = match cached{
         false => (0, false),
         true => cache.export(self, options, &color_space, |snap, config|{
@@ -639,11 +709,9 @@ impl Page{
         surface.canvas().draw_color(color, BlendMode::DstOver);
       }
 
-      // Preserve the regular export's surface-finalization step before reading pixels.
       let _image = surface.make_temporary_image()
         .ok_or("Could not snapshot canvas".to_string())?;
 
-      let dst_info = self.raw_info(options);
       if dst_info.compute_min_byte_size() != dst_buffer.len(){
         return Err("Direct raw output destination size changed during export".to_string())
       }
@@ -660,7 +728,6 @@ impl Page{
       }
     })
   }
-
   pub fn encoded_as(&self, options:ExportOptions, engine:RenderingEngine) -> Result<Vec<u8>, String> {
     if self.bounds.is_empty(){
       return Err("Width and height must be non-zero to generate an image".to_string())
